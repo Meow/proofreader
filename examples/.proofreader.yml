@@ -260,8 +260,8 @@ Lint/GlobalAssignment:
   AllowFileLevel: true
   AllowUppercase: true
   AllowedGlobals: ['GM', 'GAMEMODE', 'ENT', 'SWEP', 'EFFECT', 'TOOL', 'PANEL', 'PLUGIN', 'SCHEMA',
-                   'Schema', 'ITEM', 'FACTION', 'CLASS', 'ATTRIBUTE', 'LANGUAGE', 'CHAT_CLASS',
-                   'PACKAGE', 'CMD', 'ROLE', 'THEME', 'SKILL', 'PLAYER']
+                   'Schema', 'PROJECT', 'ITEM', 'FACTION', 'CLASS', 'ATTRIBUTE', 'LANGUAGE',
+                   'CHAT_CLASS', 'PACKAGE', 'CMD', 'ROLE', 'THEME', 'SKILL', 'PLAYER']
 
 # Checks for hook names that are empty, padded with whitespace or not a string.
 Lint/HookName:

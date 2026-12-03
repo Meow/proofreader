@@ -15,7 +15,7 @@ use crate::token::Token;
 
 /// Globals that GMod and the common frameworks expect code to assign, often from inside a
 /// loader function.
-const ALLOWED_GLOBALS: [&str; 22] = [
+const ALLOWED_GLOBALS: [&str; 23] = [
     "GM",
     "GAMEMODE",
     "ENT",
@@ -26,6 +26,7 @@ const ALLOWED_GLOBALS: [&str; 22] = [
     "PLUGIN",
     "SCHEMA",
     "Schema",
+    "PROJECT",
     "ITEM",
     "FACTION",
     "CLASS",
