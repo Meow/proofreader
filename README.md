@@ -11,7 +11,24 @@ expression position; see [Lumen templates](#lumen-templates).
 
 ## Installation
 
-proofreader needs Rust 1.88 or newer (`rustup update stable`). Install the latest version from GitHub:
+Each [release](https://github.com/Meow/proofreader/releases) has `proofreader` for Linux (x86_64 and aarch64,
+statically linked), macOS (Apple silicon and Intel) and Windows (x86_64), with a `SHA256SUMS` file. The archives
+are named `proofreader-<version>-<target>.tar.gz` (`.zip` for Windows), for the targets
+`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `aarch64-apple-darwin`, `x86_64-apple-darwin` and
+`x86_64-pc-windows-msvc`, and hold a folder of the same name with the binary, `README.md` and `LICENSE`. Each is
+also there without the version in its name, so a `releases/latest/download/` link always gives the latest
+release. On Linux x86_64:
+
+```
+curl -fsSLO https://github.com/Meow/proofreader/releases/latest/download/proofreader-x86_64-unknown-linux-musl.tar.gz
+curl -fsSLO https://github.com/Meow/proofreader/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+tar -xzf proofreader-x86_64-unknown-linux-musl.tar.gz
+install -m 755 proofreader-*-x86_64-unknown-linux-musl/proofreader ~/.local/bin/
+```
+
+Building it from source needs Rust 1.88 or newer (`rustup update stable`). Install the latest version from
+GitHub:
 
 ```
 cargo install --locked --git https://github.com/Meow/proofreader
@@ -796,6 +813,12 @@ cargo test -- --ignored                      # also run over the whole Flux corp
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+To release, raise `version` in `Cargo.toml` and run the Release workflow (`gh workflow run release.yml`). It
+stops when `v<version>` is released already, tests and builds proofreader for Linux, macOS and Windows, and
+drafts the release `v<version>` with the archives, their copies without the version and `SHA256SUMS` attached
+(as a pre-release when the version has a `-`, such as `0.2.0-rc.1`). Running it again replaces the draft.
+Review the draft and publish it, which creates the tag `v<version>`.
 
 ## Example styles
 

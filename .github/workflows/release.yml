@@ -1,0 +1,179 @@
+# Run by hand. Reads the version from Cargo.toml and stops when v<version> is
+# a published release already. Tests and builds proofreader for Linux (x86_64
+# and aarch64, statically linked against musl), macOS (Apple silicon, and Intel
+# cross-compiled) and Windows (x86_64), checks the version each binary prints
+# and drafts the release v<version> at the commit it runs on, with the
+# archives, a copy of each without the version in its name and their
+# SHA256SUMS attached; a version with a `-` is drafted as a pre-release.
+# Running it again replaces a draft of that version; a published release is
+# never touched. Publishing the draft creates the tag.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read the version, which must not be released yet
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "proofreader") | .version')
+          [ -n "$version" ] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          if [ "$(gh release view "v$version" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "::error::v$version is released already; raise the version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      # Every target reports, even when another one fails.
+      fail-fast: false
+      matrix:
+        # `run` says whether the runner runs binaries of the target: when it is
+        # false, the tests and the version check are left out.
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            archive: tar.gz
+            run: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            archive: tar.gz
+            run: true
+          - os: macos-15
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            run: true
+          # Cross-compiled on the arm64 runner, whose image has Rosetta 2 to
+          # run the tests and the binary.
+          - os: macos-15
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            run: true
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            exe: .exe
+            run: true
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: ${{ matrix.archive }}
+      VERSION: ${{ needs.version.outputs.version }}
+      BINARY: target/${{ matrix.target }}/release/proofreader${{ matrix.exe }}
+      # Link the C runtime statically, so proofreader.exe does not need the
+      # Visual C++ redistributable. (musl binaries are static already.)
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+
+      - name: Test
+        if: matrix.run
+        run: cargo test --locked --target "$TARGET"
+
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Check the version it prints
+        if: matrix.run
+        run: |
+          printed=$("$BINARY" --version | tr -d '\r')
+          echo "$printed"
+          if [ "$printed" != "proofreader $VERSION" ]; then
+            echo "::error::$BINARY --version printed \"$printed\", not \"proofreader $VERSION\""
+            exit 1
+          fi
+
+      # One folder of the archive's name with the binary, the readme and the
+      # license. COPYFILE_DISABLE keeps macOS tar from adding ._ files.
+      - name: Package
+        run: |
+          name="proofreader-$VERSION-$TARGET"
+          mkdir "$name"
+          cp "$BINARY" README.md LICENSE "$name/"
+          if [ "$ARCHIVE" = zip ]; then
+            7z a "$name.zip" "$name"
+          else
+            COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: proofreader-${{ env.VERSION }}-${{ matrix.target }}.${{ matrix.archive }}
+          if-no-files-found: error
+
+  draft:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      # A copy of each archive without the version in its name, for the links
+      # releases/latest/download/proofreader-<target>.tar.gz and the like.
+      - name: Copies and checksums
+        working-directory: dist
+        run: |
+          for archive in proofreader-"$VERSION"-*; do
+            cp "$archive" "proofreader-${archive#proofreader-"$VERSION"-}"
+          done
+          sha256sum -- proofreader-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Draft ${{ env.TAG }}
+        working-directory: dist
+        run: |
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" in
+            true) gh release delete "$TAG" --yes ;;
+            false) echo "::error::$TAG was released in the meantime"; exit 1 ;;
+          esac
+          set -- --draft --title "proofreader $VERSION" --target "$GITHUB_SHA" --generate-notes
+          case "$VERSION" in *-*) set -- "$@" --prerelease ;; esac
+          gh release create "$TAG" "$@" proofreader-* SHA256SUMS
+          echo "drafted $(gh release view "$TAG" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
