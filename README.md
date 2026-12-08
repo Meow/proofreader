@@ -134,6 +134,9 @@ The human-readable formats (`progress`, `quiet`, `offenses`, `files`) leave out 
 
 Columns count characters (Unicode code points) in every format, as editors do; JSON adds the byte column as
 `byte_column`. Lines longer than 300 characters are shown as an excerpt of 300 characters around the offense.
+Files are shown relative to the working directory when they are below it. Every path proofreader prints, in
+every format, in the `--list-target-files` list and in messages, separates directories with `/`, on Windows
+too.
 
 ### Standard input
 

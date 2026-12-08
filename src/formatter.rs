@@ -10,6 +10,7 @@ use clap::ValueEnum;
 use owo_colors::OwoColorize;
 
 use crate::offense::{Offense, Severity};
+use crate::paths::PathStyle;
 use crate::runner::FileReport;
 
 /// Output format selected with `--format`.
@@ -496,15 +497,24 @@ fn sarif_level(severity: Severity) -> &'static str {
     }
 }
 
-/// `path` as a relative URI reference with `/` separators, or a `file://` URI when absolute.
+/// The report path `path`, which separates directories with `/`, as a relative URI reference
+/// or, when absolute, a `file:` URI.
 fn sarif_uri(path: &std::path::Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
+    sarif_uri_text(&path.to_string_lossy(), PathStyle::NATIVE)
+}
+
+/// The path `text`, written in `style` with `/` between its directories, as a relative URI
+/// reference or, when absolute, a `file:` URI: `file:///abs/a.lua`, `file:///D:/a/x.lua`, or
+/// `file://server/share/x.lua` for a Windows share. Bytes that a URI path does not allow are
+/// percent-encoded, the `\` of a Unix file name among them.
+fn sarif_uri_text(text: &str, style: PathStyle) -> String {
     let mut uri = String::with_capacity(text.len());
-    if path.is_absolute() {
-        uri.push_str("file://");
-        if !text.starts_with('/') {
-            uri.push('/');
-        }
+    if style.is_absolute(text) {
+        uri.push_str(match style {
+            PathStyle::Windows if text.starts_with("//") => "file:",
+            _ if text.starts_with('/') => "file://",
+            _ => "file:///",
+        });
     }
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || b"-._~/!$&'()*+,;=:@".contains(&byte) {
@@ -929,8 +939,24 @@ mod tests {
             "dir/x%20y%231.lua"
         );
         assert_eq!(
-            sarif_uri(std::path::Path::new("/abs/a.lua")),
+            sarif_uri_text("/abs/a.lua", PathStyle::Unix),
             "file:///abs/a.lua"
+        );
+        assert_eq!(
+            sarif_uri_text(r"lib/a\b.lua", PathStyle::Unix),
+            "lib/a%5Cb.lua"
+        );
+        assert_eq!(
+            sarif_uri_text("lib/x y.lua", PathStyle::Windows),
+            "lib/x%20y.lua"
+        );
+        assert_eq!(
+            sarif_uri_text("D:/a/x y.lua", PathStyle::Windows),
+            "file:///D:/a/x%20y.lua"
+        );
+        assert_eq!(
+            sarif_uri_text("//server/share/x.lua", PathStyle::Windows),
+            "file://server/share/x.lua"
         );
         assert_eq!(sarif_level(Severity::Fatal), "error");
         assert_eq!(sarif_level(Severity::Convention), "note");

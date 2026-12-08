@@ -1,0 +1,3 @@
+# LF line ends in every checkout, Windows included: the tests compare fixtures and examples byte
+# for byte.
+* text=auto eol=lf

@@ -13,6 +13,7 @@ pub mod formatter;
 pub mod lexer;
 pub mod lumen;
 pub mod offense;
+pub mod paths;
 pub mod reader;
 pub mod readers;
 pub mod runner;

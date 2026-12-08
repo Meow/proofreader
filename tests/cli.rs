@@ -32,6 +32,13 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// `path` as proofreader prints it, with `/` between its directories.
+fn slashed(path: &Path) -> String {
+    path.display()
+        .to_string()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 fn copy_fixture(name: &str, into: &Path) -> PathBuf {
     let target = into.join(name);
     fs::copy(fixtures().join(name), &target).expect("copy fixture");
@@ -474,8 +481,8 @@ fn show_config_names_the_configuration_in_effect() {
     assert!(text.starts_with(&format!(
         "# Configuration of a.lua: {}\n# Inherits from: {}\n\nAllReaders:\n  \
          Include: ['**/*.lua', '**/*.lumen']\n  Exclude: ['vendor/**']\n",
-        dir.join(".proofreader.yml").display(),
-        dir.join("base.yml").display()
+        slashed(&dir.join(".proofreader.yml")),
+        slashed(&dir.join("base.yml"))
     )));
     assert!(text.contains("Layout/LineLength:\n"));
     assert!(text.contains("  Max: 90\n"));
@@ -744,6 +751,56 @@ fn stdin_uses_the_configuration_and_language_of_the_path() {
         "return <view a={1}/>\n",
     );
     assert_eq!(lua.status.code(), Some(1));
+}
+
+/// On Windows `\` and `/` both separate the directories of the path given to `--stdin`, which
+/// is shown with `/`.
+#[cfg(windows)]
+#[test]
+fn stdin_paths_take_either_separator_on_windows() {
+    let dir = scratch("stdin_separators");
+    for given in [r"lib\x.lua", "lib/x.lua"] {
+        let output = proofreader_stdin(
+            &dir,
+            &[
+                "--stdin",
+                given,
+                "--only",
+                "Layout/TrailingWhitespace",
+                "-f",
+                "compact",
+            ],
+            "local a = 1  \n",
+        );
+        assert_eq!(
+            stdout(&output),
+            "lib/x.lua:1:12: convention: Layout/TrailingWhitespace: Trailing whitespace detected.\n",
+            "{given}"
+        );
+    }
+}
+
+/// On Unix `\` is a character of a file name, which the path given to `--stdin` keeps.
+#[cfg(unix)]
+#[test]
+fn stdin_paths_keep_a_backslash_on_unix() {
+    let dir = scratch("stdin_backslash");
+    let output = proofreader_stdin(
+        &dir,
+        &[
+            "--stdin",
+            r"lib\x.lua",
+            "--only",
+            "Layout/TrailingWhitespace",
+            "-f",
+            "compact",
+        ],
+        "local a = 1  \n",
+    );
+    assert_eq!(
+        stdout(&output),
+        "lib\\x.lua:1:12: convention: Layout/TrailingWhitespace: Trailing whitespace detected.\n"
+    );
 }
 
 #[test]

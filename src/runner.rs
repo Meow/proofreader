@@ -17,6 +17,7 @@ use crate::config::{Config, ConfigError, ConfigStore, absolute_path};
 use crate::corrector;
 use crate::directive::Directives;
 use crate::offense::{Offense, Severity};
+use crate::paths::{shown, shown_path};
 use crate::reader::{Context, Reader, did_you_mean, find_reader, registry, suggest_reader};
 use crate::readers::lint::ast;
 use crate::source::Source;
@@ -35,7 +36,7 @@ pub const MAX_PASSES: usize = 25;
 #[derive(Debug, Error)]
 pub enum RunError {
     /// A target path does not exist.
-    #[error("{} does not exist", .0.display())]
+    #[error("{} does not exist", shown(.0))]
     MissingPath(PathBuf),
     /// `--only` or `--except` named nothing known.
     #[error("unrecognized reader or department: {name}{}", did_you_mean(*suggestion))]
@@ -49,7 +50,7 @@ pub enum RunError {
     #[error(transparent)]
     Config(#[from] ConfigError),
     /// A directory could not be walked.
-    #[error("cannot walk {}: {message}", path.display())]
+    #[error("cannot walk {}: {message}", shown(path))]
     Walk {
         /// The directory being walked.
         path: PathBuf,
@@ -161,9 +162,10 @@ impl Default for Options {
 /// A file to inspect with the configuration that applies to it.
 #[derive(Debug, Clone)]
 pub struct Target {
-    /// Path shown in reports: relative to the working directory when below it.
+    /// Path shown in reports: relative to the working directory when below it, with `/` between
+    /// its directories on every platform.
     pub path: PathBuf,
-    /// Normalised absolute path, used for reading, writing and glob matching.
+    /// Normalized absolute path, used for reading, writing and glob matching.
     pub absolute: PathBuf,
     /// The applicable configuration.
     pub config: Arc<Config>,
@@ -185,12 +187,22 @@ pub struct FileReport {
     pub unsettled: Vec<&'static str>,
 }
 
-/// Path shown for `absolute`: relative to the working directory when below it.
+/// Path shown for `absolute`: relative to the working directory when below it, with `/`
+/// between its directories on every platform. Every report, diff and message about a file shows
+/// this path.
 fn display_path(absolute: &Path) -> PathBuf {
     let cwd = absolute_path(Path::new("."));
     match absolute.strip_prefix(&cwd) {
-        Ok(relative) if !relative.as_os_str().is_empty() => relative.to_path_buf(),
-        _ => absolute.to_path_buf(),
+        Ok(relative) if !relative.as_os_str().is_empty() => shown_path(relative),
+        _ => shown_path(absolute),
+    }
+}
+
+/// What went wrong in a walk, naming the path it happened on as [`display_path`] names paths.
+fn walk_error_message(error: &walkdir::Error) -> String {
+    match (error.path(), error.io_error()) {
+        (Some(path), Some(io)) => format!("IO error for operation on {}: {io}", shown(path)),
+        _ => error.to_string(),
     }
 }
 
@@ -238,7 +250,7 @@ pub fn resolve_targets(
         for entry in walker {
             let entry = entry.map_err(|error| RunError::Walk {
                 path: absolute.clone(),
-                message: error.to_string(),
+                message: walk_error_message(&error),
             })?;
             if !entry.file_type().is_file()
                 || entry

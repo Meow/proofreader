@@ -11,6 +11,7 @@ use clap::{ArgAction, Parser, ValueEnum};
 use crate::config::{CONFIG_FILE_NAME, ConfigStore, absolute_path, default_configuration};
 use crate::formatter::{Format, Progress, render};
 use crate::offense::Severity;
+use crate::paths::shown;
 use crate::reader::{
     did_you_mean, find_reader, reader_named, reader_names, registry, suggest_reader,
 };
@@ -254,23 +255,18 @@ fn show_config(file: &Path, store: &mut ConfigStore, out: &mut impl Write) -> Re
     };
     let warned = print_warnings(store);
     match config.path() {
-        Some(path) => writeln!(
-            out,
-            "# Configuration of {}: {}",
-            file.display(),
-            path.display()
-        )?,
+        Some(path) => writeln!(out, "# Configuration of {}: {}", shown(file), shown(path))?,
         None => writeln!(
             out,
             "# Configuration of {}: the built-in defaults",
-            file.display()
+            shown(file)
         )?,
     }
     let inherited: Vec<String> = config
         .files()
         .iter()
         .filter(|path| Some(path.as_path()) != config.path())
-        .map(|path| path.display().to_string())
+        .map(|path| shown(path))
         .collect();
     if !inherited.is_empty() {
         writeln!(out, "# Inherits from: {}", inherited.join(", "))?;

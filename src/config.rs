@@ -13,6 +13,7 @@ use yaml_rust2::yaml::Hash;
 use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::offense::Severity;
+use crate::paths::{self, PathStyle};
 use crate::reader::{
     DEPARTMENTS, Reader, closest, department, department_options, did_you_mean, reader_named,
     registry, suggest_reader,
@@ -44,7 +45,7 @@ const STANDARD_KEYS: [&str; 6] = [
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// The file could not be read.
-    #[error("cannot read {}{}", path.display(), inherited_from(inherited_by.as_deref()))]
+    #[error("cannot read {}{}", paths::shown(path), inherited_from(inherited_by.as_deref()))]
     Io {
         /// The file that failed.
         path: PathBuf,
@@ -55,7 +56,7 @@ pub enum ConfigError {
         source: io::Error,
     },
     /// The file is not valid YAML or holds invalid settings.
-    #[error("{}: {message}", path.display())]
+    #[error("{}: {message}", paths::shown(path))]
     Invalid {
         /// The offending file.
         path: PathBuf,
@@ -67,7 +68,7 @@ pub enum ConfigError {
 /// ` (inherit_from of <file>)` for a file named by the `inherit_from` of `by`, or nothing.
 fn inherited_from(by: Option<&Path>) -> String {
     by.map_or_else(String::new, |file| {
-        format!(" (inherit_from of {})", file.display())
+        format!(" (inherit_from of {})", paths::shown(file))
     })
 }
 
@@ -80,12 +81,15 @@ fn invalid(path: &Path, message: impl Into<String>) -> ConfigError {
 }
 
 /// Makes `path` absolute against the working directory and removes `.` and `..` components
-/// lexically, without resolving symlinks.
+/// lexically, without resolving symlinks. On Windows a path relative to a drive (`D:a`) or to the
+/// root of the current drive (`\a`) is resolved as the system resolves it.
 pub fn absolute_path(path: &Path) -> PathBuf {
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+        std::path::absolute(path)
+            .or_else(|_| env::current_dir().map(|cwd| cwd.join(path)))
+            .unwrap_or_else(|_| path.to_path_buf())
     };
     let mut normal = PathBuf::new();
     for component in joined.components() {
@@ -107,8 +111,11 @@ fn key(name: &str) -> Yaml {
 
 /// A set of glob patterns resolved against the directory of the file that declared them.
 ///
-/// Patterns starting with `**` or `/` are used as they are; others are relative to that
-/// directory. A pattern without wildcards also matches everything below it.
+/// Patterns separate directories with `/` on every platform. Patterns starting with `**` and
+/// absolute ones (`/a`, and on Windows `D:/a` or `//server/share/a`) are used as they are; on
+/// Windows a pattern starting with a single `/` is resolved against the drive or share of that
+/// directory. Other patterns are relative to that directory. A pattern without wildcards also
+/// matches everything below it.
 #[derive(Debug, Clone, Default)]
 pub struct Patterns {
     patterns: Vec<String>,
@@ -116,11 +123,17 @@ pub struct Patterns {
 }
 
 impl Patterns {
-    /// Compiles `patterns` relative to `base`.
+    /// Compiles `patterns` relative to the directory `base`.
     pub fn new(patterns: Vec<String>, base: &Path) -> Result<Self, String> {
+        Patterns::with_style(patterns, &base.to_string_lossy(), PathStyle::NATIVE)
+    }
+
+    /// Compiles `patterns` relative to the directory whose path is the text `base`, written in
+    /// `style`.
+    fn with_style(patterns: Vec<String>, base: &str, style: PathStyle) -> Result<Self, String> {
         let mut builder = GlobSetBuilder::new();
         for pattern in &patterns {
-            for glob in expand_pattern(pattern, base) {
+            for glob in expand_pattern(pattern, base, style) {
                 let compiled = GlobBuilder::new(&glob)
                     .literal_separator(true)
                     .backslash_escape(true)
@@ -149,15 +162,19 @@ impl Patterns {
     }
 }
 
-/// Turns a configured pattern into the absolute globs that implement it.
-fn expand_pattern(pattern: &str, base: &Path) -> Vec<String> {
-    let anchored = if pattern.starts_with("**") || Path::new(pattern).is_absolute() {
+/// Turns a configured pattern into the absolute globs that implement it, for the directory whose
+/// path is the text `base` written in `style`. The separators of that path become `/` and the
+/// rest of it is matched literally.
+fn expand_pattern(pattern: &str, base: &str, style: PathStyle) -> Vec<String> {
+    let base = style.slashed(base);
+    let anchored = if pattern.starts_with("**") || style.is_absolute(pattern) {
         pattern.to_owned()
+    } else if pattern.starts_with('/') {
+        format!("{}{pattern}", literal_glob(style.root_prefix(&base)))
     } else {
-        let base = globset::escape(&base.to_string_lossy());
         format!(
             "{}/{}",
-            base.trim_end_matches('/'),
+            literal_glob(&base).trim_end_matches('/'),
             pattern.trim_start_matches("./")
         )
     };
@@ -167,6 +184,12 @@ fn expand_pattern(pattern: &str, base: &Path) -> Vec<String> {
         let below = format!("{}/**", anchored.trim_end_matches('/'));
         vec![anchored, below]
     }
+}
+
+/// A glob that matches `text` literally: its glob metacharacters in brackets (`[[]`) and each `\`
+/// doubled, since globs are compiled with `\` as their escape character.
+fn literal_glob(text: &str) -> String {
+    globset::escape(text).replace('\\', "\\\\")
 }
 
 /// The effective configuration of one reader for the files a [`Config`] applies to.
@@ -428,7 +451,7 @@ fn validation_warnings(layers: &Layers) -> Vec<String> {
         };
         warnings.push(format!(
             "Warning: unrecognized {kind} {name} found in {}{}",
-            origin.display(),
+            paths::shown(origin),
             did_you_mean(suggest_reader(name))
         ));
     }
@@ -467,7 +490,7 @@ fn validation_warnings(layers: &Layers) -> Vec<String> {
         } else {
             &STANDARD_KEYS
         };
-        let place = format!("{section}.{option} in {}", origin.display());
+        let place = format!("{section}.{option} in {}", paths::shown(origin));
         if standard.contains(&option.as_str()) {
             continue;
         }
@@ -1132,13 +1155,200 @@ mod tests {
         fs::write(path, text).expect("write file");
     }
 
+    /// The root of the drive of the working directory: `/` on Unix, `D:\` on Windows.
+    fn root() -> PathBuf {
+        let cwd = env::current_dir().expect("working directory");
+        cwd.ancestors().last().expect("a root").to_path_buf()
+    }
+
+    /// `path` as proofreader prints it, with `/` between its directories.
+    fn slashed(path: &Path) -> String {
+        path.display()
+            .to_string()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    }
+
+    /// Whether `pattern`, declared in the directory whose path is the text `base` written in
+    /// `style`, matches the absolute path `candidate` (written with `/`, as glob matching sees
+    /// every path).
+    fn matches_in(style: PathStyle, base: &str, pattern: &str, candidate: &str) -> bool {
+        Patterns::with_style(vec![pattern.to_owned()], base, style)
+            .expect("valid pattern")
+            .matches(Path::new(candidate))
+    }
+
     #[test]
-    fn absolute_paths_are_normalised() {
+    fn absolute_paths_are_normalized() {
+        let root = root();
         assert_eq!(
-            absolute_path(Path::new("/a/./b/../c")),
-            PathBuf::from("/a/c")
+            absolute_path(&root.join("a/./b/../c")),
+            root.join("a").join("c")
         );
         assert!(absolute_path(Path::new("x.lua")).is_absolute());
+        assert_eq!(
+            absolute_path(Path::new("./x.lua")),
+            env::current_dir().expect("working directory").join("x.lua")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_relative_to_a_drive_are_resolved() {
+        let cwd = env::current_dir().expect("working directory");
+        assert_eq!(
+            absolute_path(Path::new(r"\a\.\b\..\c")),
+            root().join("a").join("c")
+        );
+        if let Some(Component::Prefix(prefix)) = cwd.components().next()
+            && let std::path::Prefix::Disk(letter) = prefix.kind()
+        {
+            let relative = format!("{}:x.lua", char::from(letter));
+            assert_eq!(absolute_path(Path::new(&relative)), cwd.join("x.lua"));
+        }
+    }
+
+    #[test]
+    fn patterns_anchor_at_a_windows_directory() {
+        let windows = PathStyle::Windows;
+        let nested = r"D:\a\proofreader\nested";
+        assert!(matches_in(
+            windows,
+            nested,
+            "vendor/**/*",
+            "D:/a/proofreader/nested/vendor/third_party.lua"
+        ));
+        assert!(!matches_in(
+            windows,
+            nested,
+            "vendor/**/*",
+            "D:/a/proofreader/vendor/third_party.lua"
+        ));
+        assert!(matches_in(
+            windows,
+            nested,
+            "./legacy.lua",
+            "D:/a/proofreader/nested/legacy.lua"
+        ));
+        assert!(!matches_in(
+            windows,
+            nested,
+            "*.lua",
+            "D:/a/proofreader/nested/deep/inner.lua"
+        ));
+        assert!(matches_in(
+            windows,
+            nested,
+            "docs",
+            "D:/a/proofreader/nested/docs/deep/x.lua"
+        ));
+        assert!(matches_in(
+            windows,
+            nested,
+            "**/thirdparty/**/*",
+            "D:/a/thirdparty/x/y.lua"
+        ));
+        assert!(matches_in(windows, r"D:\", "vendor/**", "D:/vendor/x.lua"));
+        assert!(matches_in(
+            windows,
+            r"\\server\share\dir",
+            "vendor/**",
+            "//server/share/dir/vendor/x.lua"
+        ));
+    }
+
+    #[test]
+    fn windows_directories_with_glob_metacharacters_match_literally() {
+        let windows = PathStyle::Windows;
+        let base = r"D:\a\[x]\{y}";
+        assert!(matches_in(
+            windows,
+            base,
+            "vendor/**",
+            "D:/a/[x]/{y}/vendor/a.lua"
+        ));
+        assert!(!matches_in(
+            windows,
+            base,
+            "vendor/**",
+            "D:/a/x/y/vendor/a.lua"
+        ));
+    }
+
+    #[test]
+    fn absolute_windows_patterns() {
+        let windows = PathStyle::Windows;
+        let nested = r"D:\a\nested";
+        assert_eq!(
+            expand_pattern("E:/generated/**", nested, windows),
+            vec!["E:/generated/**"]
+        );
+        assert!(matches_in(
+            windows,
+            nested,
+            "E:/generated/**",
+            "E:/generated/x.lua"
+        ));
+        assert!(matches_in(
+            windows,
+            nested,
+            "/generated/**",
+            "D:/generated/x.lua"
+        ));
+        assert!(!matches_in(
+            windows,
+            nested,
+            "/generated/**",
+            "E:/generated/x.lua"
+        ));
+        assert!(matches_in(
+            windows,
+            r"\\server\share\dir",
+            "/generated/**",
+            "//server/share/generated/x.lua"
+        ));
+    }
+
+    #[test]
+    fn unix_directories_match_literally() {
+        let unix = PathStyle::Unix;
+        assert!(matches_in(
+            unix,
+            "/srv/[x]/{y}",
+            "vendor/**",
+            "/srv/[x]/{y}/vendor/a.lua"
+        ));
+        assert!(!matches_in(
+            unix,
+            "/srv/[x]/{y}",
+            "vendor/**",
+            "/srv/x/y/vendor/a.lua"
+        ));
+        assert_eq!(
+            expand_pattern("vendor/**", r"/home/a\b", unix),
+            vec![r"/home/a\\b/vendor/**"]
+        );
+        assert_eq!(
+            expand_pattern("/generated/**", "/home/a", unix),
+            vec!["/generated/**"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_unix_directory_name_is_matched_literally() {
+        let base = r"/home/a\b";
+        assert!(matches_in(
+            PathStyle::Unix,
+            base,
+            "vendor/**",
+            r"/home/a\b/vendor/x.lua"
+        ));
+        assert!(!matches_in(
+            PathStyle::Unix,
+            base,
+            "vendor/**",
+            "/home/ab/vendor/x.lua"
+        ));
     }
 
     #[test]
@@ -1157,45 +1367,47 @@ mod tests {
 
     #[test]
     fn patterns_are_relative_to_the_config_directory() {
+        let flux = root().join("flux");
         let config = Config::from_yaml_str(
             "AllReaders:\n  Exclude:\n    - 'packages/pon/**/*'\n    - packages/yaml/lib/yaml.lua\n    - docs\n",
-            Path::new("/flux"),
+            &flux,
         )
         .expect("valid config");
-        assert!(config.includes_file(Path::new("/flux/lib/a.lua")));
-        assert!(!config.includes_file(Path::new("/flux/packages/pon/lib/pon.lua")));
-        assert!(!config.includes_file(Path::new("/flux/packages/yaml/lib/yaml.lua")));
-        assert!(config.includes_file(Path::new("/flux/packages/yaml/lib/install.lua")));
-        assert!(!config.includes_file(Path::new("/flux/docs/deep/x.lua")));
-        assert!(config.includes_file(Path::new("/other/packages/pon/lib/pon.lua")));
+        assert!(config.includes_file(&flux.join("lib/a.lua")));
+        assert!(!config.includes_file(&flux.join("packages/pon/lib/pon.lua")));
+        assert!(!config.includes_file(&flux.join("packages/yaml/lib/yaml.lua")));
+        assert!(config.includes_file(&flux.join("packages/yaml/lib/install.lua")));
+        assert!(!config.includes_file(&flux.join("docs/deep/x.lua")));
+        assert!(config.includes_file(&root().join("other/packages/pon/lib/pon.lua")));
     }
 
     #[test]
     fn single_star_does_not_cross_directories() {
+        let p = root().join("p");
         let config =
-            Config::from_yaml_str("AllReaders:\n  Exclude: ['lib/*.lua']\n", Path::new("/p"))
-                .expect("valid");
-        assert!(!config.includes_file(Path::new("/p/lib/a.lua")));
-        assert!(config.includes_file(Path::new("/p/lib/sub/a.lua")));
+            Config::from_yaml_str("AllReaders:\n  Exclude: ['lib/*.lua']\n", &p).expect("valid");
+        assert!(!config.includes_file(&p.join("lib/a.lua")));
+        assert!(config.includes_file(&p.join("lib/sub/a.lua")));
     }
 
     #[test]
     fn reader_sections_merge_with_defaults() {
+        let p = root().join("p");
         let config = Config::from_yaml_str(
             "Layout/LineLength:\n  Max: 80\n  Severity: warning\n  Exclude: ['legacy.lua']\n",
-            Path::new("/p"),
+            &p,
         )
         .expect("valid");
         let length = config.reader("Layout/LineLength");
         assert_eq!(length.get_usize("Max", 0), 80);
         assert!(length.get_bool("AllowURI", false));
         assert_eq!(length.severity, Some(Severity::Warning));
-        assert!(!length.applies_to(Path::new("/p/legacy.lua")));
-        assert!(length.applies_to(Path::new("/p/modern.lua")));
+        assert!(!length.applies_to(&p.join("legacy.lua")));
+        assert!(length.applies_to(&p.join("modern.lua")));
         assert!(
             config
                 .reader("Layout/TrailingWhitespace")
-                .applies_to(Path::new("/p/legacy.lua"))
+                .applies_to(&p.join("legacy.lua"))
         );
     }
 
@@ -1238,20 +1450,19 @@ mod tests {
         write(&dir.join("a.yml"), "inherit_from: missing.yml\n");
         let error = Config::load(&dir.join("a.yml")).expect_err("missing");
         let message = format!("{:#}", anyhow::Error::from(error));
-        assert_eq!(
-            message.matches("No such file or directory").count(),
-            1,
-            "{message}"
-        );
+        let not_found = fs::read_to_string(dir.join("missing.yml"))
+            .expect_err("missing")
+            .to_string();
+        assert_eq!(message.matches(&not_found).count(), 1, "{message}");
         assert!(message.starts_with(&format!(
             "cannot read {} (inherit_from of {}): ",
-            dir.join("missing.yml").display(),
-            dir.join("a.yml").display()
+            slashed(&dir.join("missing.yml")),
+            slashed(&dir.join("a.yml"))
         )));
         let direct = Config::load(&dir.join("nope.yml")).expect_err("missing");
         assert_eq!(
             direct.to_string(),
-            format!("cannot read {}", dir.join("nope.yml").display())
+            format!("cannot read {}", slashed(&dir.join("nope.yml")))
         );
         let _ = fs::remove_dir_all(dir);
     }
@@ -1274,16 +1485,20 @@ mod tests {
 
     #[test]
     fn unknown_readers_produce_warnings() {
-        let config =
-            Config::from_yaml_str("Foo/Bar:\n  Enabled: false\n", Path::new("/p")).expect("valid");
-        assert_eq!(config.warnings().len(), 1);
-        assert!(
-            config.warnings()[0].starts_with("Warning: unrecognized reader Foo/Bar found in /p/")
+        let p = root().join("p");
+        let config = Config::from_yaml_str("Foo/Bar:\n  Enabled: false\n", &p).expect("valid");
+        assert_eq!(
+            config.warnings(),
+            [format!(
+                "Warning: unrecognized reader Foo/Bar found in {}",
+                slashed(&p.join(CONFIG_FILE_NAME))
+            )]
         );
     }
 
     #[test]
     fn unknown_names_and_values_produce_warnings_with_suggestions() {
+        let p = root().join("p");
         let config = Config::from_yaml_str(
             "AllReaders:\n  Exlude: ['a']\n\
              Style/StringLiteral:\n  Enabled: false\n\
@@ -1294,10 +1509,10 @@ mod tests {
              Layout/LineLength:\n  Max: eighty\n  IndentationWidth: -1\n  AllowURI: 'yes'\n\
              Performance:\n  HotPath: [Think]\n  Description: shared\n\
              Layout:\n  IndentationWidth: 4\n  EnforcedStyle: space\n",
-            Path::new("/p"),
+            &p,
         )
         .expect("valid");
-        let file = "/p/.proofreader.yml";
+        let file = slashed(&p.join(CONFIG_FILE_NAME));
         let expected = [
             format!("Warning: unrecognized department Stlye found in {file}; did you mean Style?"),
             format!(
@@ -1424,10 +1639,11 @@ mod tests {
 
     #[test]
     fn department_sections_apply_to_every_reader_of_the_department() {
+        let p = root().join("p");
         let config = Config::from_yaml_str(
             "Performance:\n  Severity: info\n  HotPaths: [Burn]\n  Exclude: ['vendor/**']\n\
              Performance/ConstantObjectInHotPath:\n  HotPaths: [Freeze]\n  Enabled: false\n",
-            Path::new("/p"),
+            &p,
         )
         .expect("valid");
         assert!(config.warnings().is_empty());
@@ -1438,8 +1654,8 @@ mod tests {
             expensive.get_str_list("HookFunctions", &[]),
             vec!["hook.Add"]
         );
-        assert!(!expensive.applies_to(Path::new("/p/vendor/a.lua")));
-        assert!(expensive.applies_to(Path::new("/p/lib/a.lua")));
+        assert!(!expensive.applies_to(&p.join("vendor/a.lua")));
+        assert!(expensive.applies_to(&p.join("lib/a.lua")));
         assert!(expensive.enabled);
         let constant = config.reader("Performance/ConstantObjectInHotPath");
         assert_eq!(constant.get_str_list("HotPaths", &[]), vec!["Freeze"]);
